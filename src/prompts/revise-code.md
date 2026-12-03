@@ -1,0 +1,11 @@
+# Logic Lens response and preview integration
+
+Follow the accompanying revision guide. The user message supplies the actual current p5.js program and the modification request.
+
+Return an analysis and independently previewable proposals. Each proposal has a title, an explanation in the user's language, and its complete runnable p5.js source as code. Leave logic changes in the preview until the user commits. Keep unrelated work from the original sketch. A proposal's visualization and interaction may use any representation, gesture, or computational mechanism appropriate to that sketch.
+
+Each candidate should visibly reveal its relevant mechanism on the artwork as soon as the overlay is on, before any gesture. Its interaction should change the actual previewed rule. The frame provides optional UI integration. The candidate can draw its own overlay and implement arbitrary interactions in p5.js or DOM code. Check `window.logicLens?.overlay` when rendering an editing layer and hide that layer when the flag is false. A `logiclens:overlay` event is dispatched when it changes. Keep the artistic rendering separate from editing visuals so exported sketches display normally outside Logic Lens.
+
+If ordinary draggable points fit the mechanism, the app can render them for you. Each entry in handles has an id, a gesture label, and initial normalized canvas coordinates x and y. The source reads the live point through `window.logicLens?.points?.[id]`, with the same initial values as a fallback. In a paused/static sketch, allow p5 draw() to be redrawn with current geometry. Use an empty handles list for bespoke interactions or when built-in points are irrelevant. In p5 global mode, give helpers names that do not collide with built-in APIs such as copy, filter, map, or image. No Markdown fences around code.
+
+Pointer-driven sketches may keep a recorded gesture playing while the artist edits the overlay. For this, optionally assign `window.logicLens.input = { accepts(point, kind), replay(kind, point) }` in setup. Points are normalized canvas coordinates. Return false from accepts for UI regions. replay receives hover, down, move, up, and click and should drive the actual artistic input with separate stroke state so it does not overwrite the live editing gesture.

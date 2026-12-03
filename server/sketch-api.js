@@ -1,0 +1,259 @@
+import { readFile } from 'node:fs/promises';
+import { schemas, validateResult } from './sketch-contract.js';
+import { listGenerations, readGeneration, saveGeneration } from './sketch-history.js';
+
+const root = new URL('../', import.meta.url);
+const read = (path) => readFile(new URL(path, root), 'utf8');
+const maxBytes = 7_250_000;
+const routes = new Map([
+  ['/api/sketch/generate', 'generate'],
+  ['/api/sketch/revise', 'revise'],
+  ['/api/sketch/fix', 'fix'],
+]);
+const historyPath = '/api/sketch/history';
+const imagePattern = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+class RequestError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function readJson(req) {
+  const length = Number(req.headers['content-length']);
+  if (length > maxBytes) throw new RequestError(413, 'The reference image is too large.');
+  const body = [];
+  let bytes = 0;
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    if (bytes > maxBytes) throw new RequestError(413, 'The reference image is too large.');
+    body.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(body).toString('utf8'));
+  } catch {
+    throw new RequestError(400, 'The sketch request is invalid.');
+  }
+}
+
+function prepareInput(action, body) {
+  if (action === 'fix') {
+    const { sketch, error } = body ?? {};
+    if (typeof sketch?.title !== 'string' || typeof sketch.code !== 'string' || !sketch.code.trim()
+        || !Array.isArray(sketch.handles) || typeof error?.message !== 'string' || !error.message.trim()) {
+      throw new RequestError(400, 'Include the sketch source and the preview error.');
+    }
+    const diagnostics = {
+      message: error.message.slice(0, 800),
+      stack: typeof error.stack === 'string' ? error.stack.slice(0, 3500) : undefined,
+      line: Number.isInteger(error.line) ? error.line : undefined,
+      column: Number.isInteger(error.column) ? error.column : undefined,
+    };
+    return [{ type: 'input_text', text: JSON.stringify({ sketch, error: diagnostics }) }];
+  }
+  if (!body || typeof body.prompt !== 'string' || body.prompt.length > 6000) {
+    throw new RequestError(400, 'Enter a prompt of 6,000 characters or fewer.');
+  }
+  const prompt = body.prompt.trim();
+  if (action === 'revise') {
+    if (!prompt || typeof body.code !== 'string' || !body.code.trim()
+        || (body.sketch && (typeof body.sketch.title !== 'string' || typeof body.sketch.code !== 'string' || !Array.isArray(body.sketch.handles)))) {
+      throw new RequestError(400, 'Include a revision request and the current p5.js source.');
+    }
+    return [{ type: 'input_text', text: JSON.stringify({ request: prompt, code: body.code }) }];
+  }
+  const { image, strokes = [] } = body;
+  const validPoint = (point) => point && ['x', 'y'].every((key) => Number.isFinite(point[key]) && point[key] >= 0 && point[key] <= 1);
+  if (!Array.isArray(strokes) || strokes.length > 48 || strokes.some((stroke) => !Array.isArray(stroke) || stroke.length > 80 || !stroke.every(validPoint))) {
+    throw new RequestError(400, 'The reference sketch is invalid.');
+  }
+  if (image && (typeof image !== 'string' || image.length > 7_000_000 || !imagePattern.test(image))) {
+    throw new RequestError(400, 'Attach a PNG, JPEG, or WebP image up to 5 MB.');
+  }
+  if (!prompt && !strokes.length && !image) throw new RequestError(400, 'Include a prompt or reference.');
+  const input = [{ type: 'input_text', text: JSON.stringify({ prompt, normalizedStrokes: strokes }) }];
+  if (image) input.push({ type: 'input_image', image_url: image, detail: 'low' });
+  return input;
+}
+
+function upstreamError(status) {
+  if (status === 401 || status === 403) return new RequestError(502, 'OpenAI rejected the API key or project access.');
+  if (status === 429) return new RequestError(429, 'OpenAI rate limit or quota reached. Check your API plan or try again.');
+  if (status === 404) return new RequestError(502, 'The configured OpenAI model is unavailable to this project.');
+  if (status === 400) return new RequestError(502, 'OpenAI rejected this request. Check that the configured model supports structured output and images.');
+  return new RequestError(502, 'OpenAI could not complete this request. Try again.');
+}
+
+async function readOpenAIStream(body, onActivity) {
+  if (!body) throw new RequestError(502, 'OpenAI did not return a sketch.');
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for await (const chunk of body) {
+    if (chunk.length) onActivity();
+    buffer += decoder.decode(chunk, { stream: true });
+    let separator = buffer.match(/\r?\n\r?\n/);
+    while (separator) {
+      const block = buffer.slice(0, separator.index);
+      buffer = buffer.slice(separator.index + separator[0].length);
+      const data = block.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
+      if (data && data !== '[DONE]') {
+        const event = JSON.parse(data);
+        if (event.type === 'response.completed' || event.type === 'response.incomplete') return event.response;
+        if (event.type === 'response.failed' || event.type === 'error') {
+          throw new RequestError(502, 'OpenAI could not complete this sketch. Try again.');
+        }
+      }
+      separator = buffer.match(/\r?\n\r?\n/);
+    }
+  }
+  throw new RequestError(502, 'The connection ended before OpenAI finished the sketch.');
+}
+
+async function askOpenAI(action, content, { key, model, idleTimeoutMs }, disconnected, sketch) {
+  const instructions = action === 'revise'
+    ? (await Promise.all([read('src/prompts/modify.md'), read('src/prompts/revise-code.md')])).join('\n\n')
+    : await read(action === 'fix' ? 'src/prompts/fix-code.md' : 'src/prompts/generate.md');
+
+  let result;
+  const controller = new AbortController();
+  const timeoutMs = idleTimeoutMs ?? (action === 'revise' ? 180_000 : 120_000);
+  let timeout;
+  let stalled = false;
+  const cancel = () => controller.abort();
+  function noteActivity() {
+    clearTimeout(timeout);
+    timeout = setTimeout(() => {
+      stalled = true;
+      cancel();
+    }, timeoutMs);
+  }
+
+  try {
+    disconnected.throwIfAborted();
+    disconnected.addEventListener('abort', cancel, { once: true });
+    noteActivity();
+    const response = await fetch('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model,
+        store: false,
+        stream: true,
+        instructions,
+        input: [{ role: 'user', content }],
+        max_output_tokens: action === 'revise' ? 26000 : 16000,
+        text: { format: { type: 'json_schema', name: 'sketch_' + action, strict: true, schema: schemas[action] } },
+      }),
+    });
+    noteActivity();
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw upstreamError(response.status);
+    }
+    result = await readOpenAIStream(response.body, noteActivity);
+  } catch (error) {
+    if (disconnected.aborted) throw error;
+    if (stalled) {
+      console.warn('Logic Lens OpenAI stream idle:', action, timeoutMs + ' ms');
+      throw new RequestError(504, 'OpenAI stopped sending updates for ' + timeoutMs / 1000 + ' seconds. Retry the same request.');
+    }
+    if (error instanceof RequestError) throw error;
+    console.warn('Logic Lens OpenAI connection failed:', action, error.cause?.code ?? error.name);
+    throw new RequestError(502, 'The connection to OpenAI was interrupted. Retry the same request.');
+  } finally {
+    clearTimeout(timeout);
+    disconnected.removeEventListener('abort', cancel);
+  }
+  const parts = result.output?.flatMap((item) => item.type === 'message' ? item.content : []) ?? [];
+  if (parts.some((part) => part.type === 'refusal')) throw new RequestError(422, 'OpenAI could not generate a sketch plan for that request.');
+  if (result.status !== 'completed') {
+    const reason = result.incomplete_details?.reason;
+    console.warn('Logic Lens OpenAI response incomplete:', action, reason ?? 'unknown');
+    if (reason === 'max_output_tokens') {
+      throw new RequestError(422, 'OpenAI reached its output token limit before finishing the sketch code. Narrow the request and try again.');
+    }
+    if (reason === 'content_filter') {
+      throw new RequestError(422, 'OpenAI stopped this response because of its content filter.');
+    }
+    throw new RequestError(502, 'OpenAI returned an incomplete sketch. Retry the same request.');
+  }
+
+  try {
+    return validateResult(action, JSON.parse(parts.filter((part) => part.type === 'output_text').map((part) => part.text).join('')), sketch);
+  } catch {
+    throw new RequestError(502, 'OpenAI returned an invalid sketch plan. Try again.');
+  }
+}
+
+export function sketchApi(settings) {
+  async function middleware(req, res, next) {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const { pathname } = url;
+    const action = routes.get(pathname);
+    const history = pathname === historyPath || pathname.startsWith(historyPath + '/');
+    if (!action && !history) return next();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+
+    try {
+      if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
+          || (req.headers.origin && req.headers.origin !== 'http://' + req.headers.host)) {
+        throw new RequestError(403, 'The sketch API is available from this local app.');
+      }
+      const method = history ? 'GET' : 'POST';
+      if (req.method !== method) {
+        res.setHeader('Allow', method);
+        throw new RequestError(405, 'Use ' + method + ' for this request.');
+      }
+      if (history) {
+        const result = pathname === historyPath
+          ? await listGenerations(url.searchParams.get('before'))
+          : await readGeneration(pathname.slice(historyPath.length + 1));
+        if (!result) throw new RequestError(404, 'This generation is no longer in the log.');
+        res.end(JSON.stringify(result));
+        return;
+      }
+      if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
+        throw new RequestError(415, 'Send sketch requests as JSON.');
+      }
+      const body = await readJson(req);
+      const content = prepareInput(action, body);
+      if (!settings.key || !settings.model) throw new RequestError(503, 'Set OPENAI_API_KEY and OPENAI_MODEL in .env, then restart Logic Lens.');
+      const disconnected = new AbortController();
+      const onClose = () => disconnected.abort();
+      if (res.destroyed) return;
+      res.once('close', onClose);
+      let result;
+      try {
+        result = await askOpenAI(action, content, settings, disconnected.signal, body.sketch);
+      } finally {
+        res.removeListener('close', onClose);
+      }
+      let id;
+      try {
+        id = await saveGeneration({
+          action, model: settings.model, prompt: action === 'fix' ? body.error.message.trim().slice(0, 800) : body.prompt.trim(), result,
+          sketch: action === 'generate' ? undefined : body.sketch ?? { title: 'Untitled sketch', code: body.code, handles: [] },
+          reference: action === 'generate'
+            ? { strokeCount: body.strokes?.length ?? 0, imageAttached: !!body.image }
+            : undefined,
+        });
+      } catch (error) {
+        console.warn('Logic Lens could not save AI history:', error.code ?? error.name);
+        throw new RequestError(500, 'The AI result could not be saved in the local history folder.');
+      }
+      res.end(JSON.stringify({ ...result, id }));
+    } catch (error) {
+      if (res.destroyed) return;
+      res.statusCode = error.status ?? (history ? 500 : 502);
+      res.end(JSON.stringify({
+        error: error instanceof RequestError ? error.message : history ? 'Could not read AI history.' : 'The AI request failed. Try again.',
+      }));
+    }
+  }
+
+  const configure = (server) => { server.middlewares.use(middleware); };
+  return { name: 'logic-lens-sketch-api', configureServer: configure, configurePreviewServer: configure };
+}
