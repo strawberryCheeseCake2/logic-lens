@@ -1,0 +1,14 @@
+# Explore step 1: idea cards
+
+This is the first, quick step of exploring a change. Do only the thinking of the guide's steps 1 and 2 (identify the relevant logic, then derive alternative logic changes). Do not write any program yet: the artist will pick one idea, and only that idea will be built into a full Logic Lens environment in a later request.
+
+The user message is JSON `{ request, code }`.
+
+Return:
+- `analysis`: one or two sentences, in English and in the artist's words, about which logic in the current sketch produces what the request is about.
+- `ideas`: 3 to 6 cards. Each is a meaningfully different way to explore the request, as the guide's alternatives require; include at least three structural alternatives, and you may lead with one card that reveals and reshapes the existing logic. Each card has:
+  - `title`: a short name (at most about 6 words) for the idea, in visual terms, never variable or function names.
+  - `summary`: one sentence saying what the artist will see and what gesture lets them reshape it.
+  - `tools`: the 1 to 4 direct manipulation tools that building this idea will add, in the order the artist would use them. Each has `name` (a short tool name), `gesture` (what the artist does on the canvas, such as painting a region or dragging an arrow), and `effect` (which part of the logic that gesture changes and how the artwork responds). Write them in plain artist words, never code terms. They are a promise: the later build implements exactly these tools.
+  - `inspect`: one state inspection overlay for this idea, separate from `tools`. It is read-only: it changes nothing and only makes the program's actual runtime state visible on the artwork, so the artist can see what the logic behind this idea is doing right now before and while they reshape it. Choose the state that matters for this idea (for example per-object values such as velocity, age, phase, or which rule currently governs an object; a field or distribution the program computes; counters, timers, or state transitions over time) and a visual form for it (values drawn on or beside the objects, colour or size mappings, traces over time, a readout under the pointer as the artist hovers or scrubs). `name` is a short name; `shows` is one sentence saying what state it reveals, how it is drawn, and how the artist probes it.
+  - `thumbnail`: a small, self-contained SVG sketch of the idea, `<svg viewBox="0 0 160 100">…</svg>`. Draw a simplified impression of the artwork's relevant element with the idea's mechanism overlay and gesture on top (for example a painted region, a field of arrows, a drawn curve, ghost shapes, a drag path), so the cards are easy to tell apart at a glance. Use a few simple shapes and the sketch's palette, a dark background, under about 2,500 characters, no text, no scripts, no links, no images, no external references.

@@ -34,13 +34,13 @@ function P5Canvas({ title, rule, time }) {
   return <div className="p5-canvas" ref={host} />;
 }
 
-export function Artwork({ title, custom, playing, onMove, inputReplay, onInputStroke, repair, rule, toolRule, time, debugging, candidate, hasChange, comparing, onChange, expanded, onExpand }) {
+export function Artwork({ title, custom, captureRef, playing, onMove, inputReplay, onInputStroke, repair, rule, toolRule, time, debugging, candidate, hasChange, comparing, onChange, expanded, onExpand }) {
   const showHandles = debugging && !comparing;
   const [red, green, blue] = rule.background;
   const light = .213 * red + .715 * green + .072 * blue > 150;
   return <div className={'artwork' + (light ? ' light-artwork' : '')} data-mode={toolRule.mode}>
     {custom ? <GeneratedArtwork title={title} code={custom.code} handles={custom.handles}
-      playing={playing && !comparing} showHandles={showHandles} onMove={onMove} inputReplay={inputReplay} onInputStroke={onInputStroke} repair={repair} />
+      playing={playing && !comparing} showHandles={showHandles} onMove={onMove} inputReplay={inputReplay} onInputStroke={onInputStroke} repair={repair} captureRef={captureRef} />
       : <P5Canvas title={title} rule={rule} time={time} />}
     {!custom && showHandles && <MechanismOverlay key={toolRule.mode} rule={toolRule} time={time} candidate={candidate} onChange={onChange} />}
     <div className="artwork-top">

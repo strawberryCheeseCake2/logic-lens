@@ -39,10 +39,19 @@ export async function generateSketch(prompt, strokes, image, signal) {
   }, signal);
 }
 
-export function reviseCode(prompt, code, sketch, signal) {
-  return requestSketch('revise', { prompt, code, sketch }, signal);
+export function exploreIdeas(prompt, code, sketch, signal) {
+  return requestSketch('ideas', { prompt, code, sketch }, signal);
+}
+
+export function buildIdea(prompt, code, sketch, plan, idea, signal) {
+  return requestSketch('revise', { prompt, code, sketch, analysis: plan.analysis, ideas: plan.ideas, idea }, signal);
 }
 
 export function fixSketch(sketch, error, signal) {
   return requestSketch('fix', { sketch, error }, signal);
+}
+
+
+export function bakeSketch(code, state, change, sketch, signal) {
+  return requestSketch('bake', { code, state, change, sketch }, signal);
 }

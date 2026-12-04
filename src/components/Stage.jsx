@@ -4,7 +4,7 @@ import { Artwork } from './Artwork';
 import { handlePoints } from './GeneratedArtwork';
 import { Icon } from './Icon';
 
-export function Stage({ title, custom, onMove, repair, view, setView, rule, committed, toolRule, time, playing, onPlayback, onStartAnimation, debugging, candidate, hasChange, comparing, onCompare, overlayOn, onOverlay, canUndo, onUndo, onChange }) {
+export function Stage({ title, custom, captureRef, onMove, repair, view, setView, rule, committed, toolRule, time, playing, onPlayback, onStartAnimation, debugging, candidate, hasChange, comparing, onCompare, overlayOn, onOverlay, canUndo, onUndo, onChange }) {
   const [copyStatus, setCopyStatus] = useState('');
   const [expanded, setExpanded] = useState(false);
   const [inputMode, setInputMode] = useState('idle');
@@ -56,7 +56,7 @@ export function Stage({ title, custom, onMove, repair, view, setView, rule, comm
         <button aria-pressed={view === 'code'} className={view === 'code' ? 'active' : ''} onClick={() => { setView('code'); setExpanded(false); setCopyStatus(''); }}><Icon name="code" size={17} /> p5.js</button>
       </div>
     </div>
-    {view === 'art' ? <Artwork title={title} custom={custom} repair={repair} inputReplay={inputReplay} onInputStroke={(stroke) => setStrokes((previous) => [...previous, stroke])} onMove={onMove} playing={playing} rule={rule} toolRule={toolRule} time={time} debugging={debugging && overlayOn} candidate={candidate} hasChange={hasChange} comparing={comparing} onChange={onChange} expanded={expanded} onExpand={() => setExpanded(!expanded)} />
+    {view === 'art' ? <Artwork title={title} custom={custom} captureRef={captureRef} repair={repair} inputReplay={inputReplay} onInputStroke={(stroke) => setStrokes((previous) => [...previous, stroke])} onMove={onMove} playing={playing} rule={rule} toolRule={toolRule} time={time} debugging={debugging && overlayOn} candidate={candidate} hasChange={hasChange} comparing={comparing} onChange={onChange} expanded={expanded} onExpand={() => setExpanded(!expanded)} />
       : <div className="code-view"><div className="code-toolbar"><span>sketch.js {hasChange && !comparing && '· preview'}</span><button className="canvas-icon copy-button" onClick={copyCode}><Icon name="copy" size={16} /> {copyStatus || 'Copy code'}</button></div><pre tabIndex="0"><code>{source}</code></pre></div>}
     <div className="stage-toolbar">
       <div className="toolbar-group">

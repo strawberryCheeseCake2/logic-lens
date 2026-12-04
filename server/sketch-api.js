@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { schemas, validateResult } from './sketch-contract.js';
+import { ideas, label, schemas, validateResult } from './sketch-contract.js';
 import { listGenerations, readGeneration, saveGeneration } from './sketch-history.js';
 
 const root = new URL('../', import.meta.url);
@@ -7,9 +7,17 @@ const read = (path) => readFile(new URL(path, root), 'utf8');
 const maxBytes = 7_250_000;
 const routes = new Map([
   ['/api/sketch/generate', 'generate'],
+  ['/api/sketch/ideas', 'ideas'],
   ['/api/sketch/revise', 'revise'],
   ['/api/sketch/fix', 'fix'],
+  ['/api/sketch/bake', 'bake'],
 ]);
+// Exploration steps share the design guide, then add their own output contract.
+const prompts = {
+  generate: ['generate.md'], fix: ['fix-code.md'], bake: ['bake.md'],
+  ideas: ['modify.md', 'ideas.md'], revise: ['modify.md', 'revise-code.md'],
+};
+const maxStateLength = 300_000;
 const historyPath = '/api/sketch/history';
 const imagePattern = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
 
@@ -37,7 +45,28 @@ async function readJson(req) {
   }
 }
 
+function validSketch(sketch) {
+  return typeof sketch?.title === 'string' && typeof sketch.code === 'string' && !!sketch.code.trim() && Array.isArray(sketch.handles);
+}
+
 function prepareInput(action, body) {
+  if (action === 'bake') {
+    const { code, sketch, state = null, change } = body ?? {};
+    if (typeof code !== 'string' || !code.trim() || !validSketch(sketch) || (state !== null && typeof state !== 'string')) {
+      throw new RequestError(400, 'Include the explored p5.js source and its captured state.');
+    }
+    if (state?.length > maxStateLength) throw new RequestError(413, 'The tool state is too large to apply. Simplify your edits and try again.');
+    let snapshot = null;
+    try {
+      if (state !== null) snapshot = JSON.parse(state);
+    } catch {
+      throw new RequestError(400, 'The captured sketch state is invalid.');
+    }
+    const text = (value, length) => typeof value === 'string' ? value.trim().slice(0, length) : '';
+    body.change = { title: text(change?.title, 72) || 'Applied change', explanation: text(change?.explanation, 450) };
+    body.sketch = { title: sketch.title, code: sketch.code, handles: sketch.handles };
+    return [{ type: 'input_text', text: JSON.stringify({ change: body.change, state: snapshot, code }) }];
+  }
   if (action === 'fix') {
     const { sketch, error } = body ?? {};
     if (typeof sketch?.title !== 'string' || typeof sketch.code !== 'string' || !sketch.code.trim()
@@ -56,12 +85,24 @@ function prepareInput(action, body) {
     throw new RequestError(400, 'Enter a prompt of 6,000 characters or fewer.');
   }
   const prompt = body.prompt.trim();
-  if (action === 'revise') {
-    if (!prompt || typeof body.code !== 'string' || !body.code.trim()
-        || (body.sketch && (typeof body.sketch.title !== 'string' || typeof body.sketch.code !== 'string' || !Array.isArray(body.sketch.handles)))) {
+  if (action === 'ideas' || action === 'revise') {
+    if (!prompt || typeof body.code !== 'string' || !body.code.trim() || !validSketch(body.sketch)) {
       throw new RequestError(400, 'Include a revision request and the current p5.js source.');
     }
-    return [{ type: 'input_text', text: JSON.stringify({ request: prompt, code: body.code }) }];
+    body.sketch = { title: body.sketch.title, code: body.sketch.code, handles: body.sketch.handles };
+    if (action === 'ideas') return [{ type: 'input_text', text: JSON.stringify({ request: prompt, code: body.code }) }];
+    const cards = ideas(body.ideas);
+    const index = body.idea;
+    if (!Number.isInteger(index) || !cards[index]) throw new RequestError(400, 'Choose one of the explored ideas.');
+    const analysis = typeof body.analysis === 'string' ? body.analysis.trim().slice(0, 600) : '';
+    body.plan = { analysis: analysis || label(prompt, 600), ideas: cards };
+    body.idea = { index, ...cards[index] };
+    const { title, summary, inspect, tools } = cards[index];
+    return [{ type: 'input_text', text: JSON.stringify({
+      request: prompt, analysis, idea: { title, summary, inspect, tools },
+      otherIdeas: cards.filter((_, other) => other !== index).map((card) => card.title),
+      code: body.code,
+    }) }];
   }
   const { image, strokes = [] } = body;
   const validPoint = (point) => point && ['x', 'y'].every((key) => Number.isFinite(point[key]) && point[key] >= 0 && point[key] <= 1);
@@ -110,12 +151,11 @@ async function readOpenAIStream(body, onActivity) {
   throw new RequestError(502, 'The connection ended before OpenAI finished the sketch.');
 }
 
-async function askOpenAI(action, content, { key, model, idleTimeoutMs }, disconnected, sketch) {
-  const instructions = action === 'revise'
-    ? (await Promise.all([read('src/prompts/modify.md'), read('src/prompts/revise-code.md')])).join('\n\n')
-    : await read(action === 'fix' ? 'src/prompts/fix-code.md' : 'src/prompts/generate.md');
+async function askOpenAI(action, content, { key, model, idleTimeoutMs }, disconnected, body) {
+  const instructions = (await Promise.all(prompts[action].map((name) => read('src/prompts/' + name)))).join('\n\n');
 
   let result;
+  let started;
   const controller = new AbortController();
   const timeoutMs = idleTimeoutMs ?? (action === 'revise' ? 180_000 : 120_000);
   let timeout;
@@ -133,6 +173,7 @@ async function askOpenAI(action, content, { key, model, idleTimeoutMs }, disconn
     disconnected.throwIfAborted();
     disconnected.addEventListener('abort', cancel, { once: true });
     noteActivity();
+    started = performance.now();
     const response = await fetch('https://api.openai.com/v1/responses', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
@@ -166,6 +207,9 @@ async function askOpenAI(action, content, { key, model, idleTimeoutMs }, disconn
     clearTimeout(timeout);
     disconnected.removeEventListener('abort', cancel);
   }
+  const { usage } = result;
+  console.info('Logic Lens OpenAI', action, Math.round((performance.now() - started) / 1000) + ' s',
+    'output', usage?.output_tokens ?? '?', 'reasoning', usage?.output_tokens_details?.reasoning_tokens ?? '?');
   const parts = result.output?.flatMap((item) => item.type === 'message' ? item.content : []) ?? [];
   if (parts.some((part) => part.type === 'refusal')) throw new RequestError(422, 'OpenAI could not generate a sketch plan for that request.');
   if (result.status !== 'completed') {
@@ -181,7 +225,7 @@ async function askOpenAI(action, content, { key, model, idleTimeoutMs }, disconn
   }
 
   try {
-    return validateResult(action, JSON.parse(parts.filter((part) => part.type === 'output_text').map((part) => part.text).join('')), sketch);
+    return validateResult(action, JSON.parse(parts.filter((part) => part.type === 'output_text').map((part) => part.text).join('')), body);
   } catch {
     throw new RequestError(502, 'OpenAI returned an invalid sketch plan. Try again.');
   }
@@ -227,14 +271,16 @@ export function sketchApi(settings) {
       res.once('close', onClose);
       let result;
       try {
-        result = await askOpenAI(action, content, settings, disconnected.signal, body.sketch);
+        result = await askOpenAI(action, content, settings, disconnected.signal, body);
       } finally {
         res.removeListener('close', onClose);
       }
       let id;
       try {
         id = await saveGeneration({
-          action, model: settings.model, prompt: action === 'fix' ? body.error.message.trim().slice(0, 800) : body.prompt.trim(), result,
+          action, model: settings.model, result,
+          prompt: action === 'fix' ? body.error.message.trim().slice(0, 800) : action === 'bake' ? body.change.title : body.prompt.trim(),
+          ...(action === 'revise' && { idea: body.idea, plan: body.plan }),
           sketch: action === 'generate' ? undefined : body.sketch ?? { title: 'Untitled sketch', code: body.code, handles: [] },
           reference: action === 'generate'
             ? { strokeCount: body.strokes?.length ?? 0, imageAttached: !!body.image }

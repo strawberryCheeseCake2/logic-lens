@@ -99,6 +99,16 @@ function bootstrap(settings, code, connectReplay) {
     if (event.source !== parent || event.data?.role !== 'logic-lens-editor') return;
     const { type, value } = event.data;
     if (type === 'input-replay') updateReplay(value);
+    if (type === 'capture') {
+      let reply;
+      try {
+        const snapshot = typeof bridge.capture === 'function' ? bridge.capture() : undefined;
+        reply = { id: value, state: snapshot === undefined ? null : JSON.stringify(snapshot) ?? null };
+      } catch (error) {
+        reply = { id: value, error: String(error?.message || error) };
+      }
+      send('state', reply);
+    }
     if (type === 'points') {
       bridge.points = value;
       if (instance && !instance.isLooping()) instance.redraw();

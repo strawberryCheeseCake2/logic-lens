@@ -84,9 +84,9 @@ export function PromptPanel({ prompt, setPrompt, request, setRequest, onGenerate
       <div className="prompt-box revision-box">
         <textarea id="revision-prompt" value={request} maxLength={6000} onChange={(event) => setRequest(event.target.value)} placeholder="What should change in the sketch?" />
       </div>
-      <button className="button button-lime full-width" disabled={!!pending || !request.trim()} onClick={onDebug}><Icon name="logo" size={17} /> {pending === 'revise' ? 'Exploring…' : debugging ? 'Explore logic' : 'Enter debug mode'}</button>
-      {pending === 'revise' && <button type="button" className="text-button" onClick={onCancel}>Cancel request</button>}
-      {error?.action === 'revise' && <p className="small-note" role="alert">{error.message}</p>}
+      <button className="button button-lime full-width" disabled={!!pending || !request.trim()} onClick={onDebug}><Icon name="logo" size={17} /> {pending === 'ideas' ? 'Exploring…' : debugging ? 'Explore logic' : 'Enter debug mode'}</button>
+      {pending === 'ideas' && <button type="button" className="text-button" onClick={onCancel}>Cancel request</button>}
+      {error?.action === 'ideas' && <p className="small-note" role="alert">{error.message}</p>}
       <button className="text-button example-button" onClick={() => {
         const examples = generated ? openRevisionExamples : revisionExamples;
         const next = (exampleIndex + 1) % examples.length;

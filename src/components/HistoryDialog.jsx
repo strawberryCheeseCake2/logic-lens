@@ -79,11 +79,11 @@ export function HistoryDialog({ open, onClose, onRestore, pending }) {
       {!working && !error && !entries.length && <p className="history-note">AI generations will appear here after your first request.</p>}
       {pending && <p className="history-note">The current AI request is still running.</p>}
       {entries.map((entry) => <article className="history-entry" key={entry.id}>
-        <div className="history-meta"><span>{entry.action === 'generate' ? 'Sketch' : entry.action === 'fix' ? 'Repair' : 'Exploration'}</span><time dateTime={entry.createdAt}>{timeLabel(entry.createdAt)}</time></div>
+        <div className="history-meta"><span>{entry.action === 'generate' ? 'Sketch' : entry.action === 'fix' ? 'Repair' : entry.action === 'lens' ? 'Lens' : entry.action === 'bake' ? 'Applied' : entry.action === 'ideas' ? 'Ideas' : 'Exploration'}</span><time dateTime={entry.createdAt}>{timeLabel(entry.createdAt)}</time></div>
         <h3>{entry.title}</h3>
         {entry.prompt && <p>{entry.prompt}</p>}
         <button className="button button-outline" type="button" disabled={working || !!pending} onClick={() => restore(entry.id)}>
-          {entry.action === 'generate' ? 'Restore sketch' : entry.action === 'fix' ? 'Restore repair' : 'Restore exploration'}
+          {entry.action === 'generate' ? 'Restore sketch' : entry.action === 'fix' ? 'Restore repair' : entry.action === 'lens' ? 'Restore lens' : entry.action === 'bake' ? 'Restore applied sketch' : entry.action === 'ideas' ? 'Restore ideas' : 'Restore exploration'}
         </button>
         {!!entry.candidates.length && <ul className="history-candidates">
           {entry.candidates.map((title, index) => <li key={index}>

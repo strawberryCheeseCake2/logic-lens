@@ -41,8 +41,9 @@ export function handlePoints(handles = []) {
   return Object.fromEntries(handles.map(({ id, x, y }) => [id, { x, y }]));
 }
 
-export function GeneratedArtwork({ code, title, handles, playing, onMove, showHandles, inputReplay, onInputStroke, repair }) {
+export function GeneratedArtwork({ code, title, handles, playing, onMove, showHandles, inputReplay, onInputStroke, repair, captureRef }) {
   const frame = useRef(null);
+  const capture = useRef(null);
   const values = useRef({ handles, playing, showHandles });
   const replay = useRef({ inputReplay, onInputStroke });
   const [document, setDocument] = useState('');
@@ -67,6 +68,10 @@ export function GeneratedArtwork({ code, title, handles, playing, onMove, showHa
         };
         setError((previous) => previous?.message === detail.message && previous?.line === detail.line ? previous : detail);
       }
+      if (type === 'state' && data?.id === capture.current?.id) {
+        capture.current.finish(typeof data.error === 'string'
+          ? { error: data.error.slice(0, 300) } : { state: typeof data.state === 'string' ? data.state : null });
+      }
       if (type === 'canvas' && data && ['x', 'y', 'width', 'height'].every((key) => Number.isFinite(data[key]))) setBounds(data);
       if (type === 'input-stroke' && replay.current.inputReplay.mode === 'record' && data?.points?.length > 0) {
         replay.current.onInputStroke(data);
@@ -82,6 +87,27 @@ export function GeneratedArtwork({ code, title, handles, playing, onMove, showHa
     send('playing', playing);
     send('overlay', showHandles);
   }, [handles, playing, showHandles]);
+
+  // Asks the running sketch for what the artist set through its tools (see logicLens.capture in revise-code.md).
+  useEffect(() => {
+    if (!captureRef) return;
+    captureRef.current = () => new Promise((resolve) => {
+      capture.current?.finish({ error: 'A newer capture replaced this one.' });
+      const id = Math.random().toString(36).slice(2);
+      const timer = setTimeout(() => finish({ error: 'The sketch did not respond.' }), 1500);
+      function finish(result) {
+        clearTimeout(timer);
+        if (capture.current?.id === id) capture.current = null;
+        resolve(result);
+      }
+      capture.current = { id, finish };
+      send('capture', id);
+    });
+    return () => {
+      captureRef.current = null;
+      capture.current?.finish({ error: 'The preview closed.' });
+    };
+  }, [captureRef]);
 
   useEffect(() => {
     replay.current = { inputReplay, onInputStroke };

@@ -8,7 +8,7 @@ import { CodeInspector } from './components/CodeInspector';
 import { Stage, exportSketchCode } from './components/Stage';
 import { defaults } from './logic/field';
 import { createP5Source, makeCandidate, tools } from './logic/workspace';
-import { fixSketch, generateSketch, reviseCode } from './logic/assistant';
+import { bakeSketch, buildIdea, exploreIdeas, fixSketch, generateSketch } from './logic/assistant';
 import { initialRequest } from './prompts/demo';
 import './styles.css';
 
@@ -28,6 +28,7 @@ function App() {
   const [title, setTitle] = useState('Violet Drift');
   const [pending, setPending] = useState(null);
   const assistantRequest = useRef(null);
+  const captureRef = useRef(null);
   const [error, setError] = useState(null);
   const [committed, setCommitted] = useState(defaults);
   const [toolId, setToolId] = useState(defaults.mode);
@@ -41,6 +42,7 @@ function App() {
   const [inputSession, setInputSession] = useState(0);
   const [time, setTime] = useState(0);
   const [announcement, setAnnouncement] = useState('');
+  const [buildingIndex, setBuildingIndex] = useState(null);
   const tool = tools.find(({ id }) => id === toolId);
   const draft = drafts[toolId];
   const toolRule = draft ?? makeCandidate(committed, toolId);
@@ -78,7 +80,10 @@ function App() {
     assistantRequest.current = controller;
     setPending(action);
     setError(null);
-    setAnnouncement(action === 'generate' ? 'Generating sketch.' : action === 'fix' ? 'Fixing the preview error.' : 'Analyzing the current sketch.');
+    setAnnouncement({
+      generate: 'Generating sketch.', ideas: 'Finding ideas to explore.', revise: 'Building the selected idea.',
+      fix: 'Fixing the preview error.', bake: 'Applying your change to the sketch.',
+    }[action]);
     try {
       const result = await load(controller.signal);
       if (!controller.signal.aborted) useResult(result);
@@ -132,15 +137,39 @@ function App() {
     revealArtwork();
   }
 
+  // Exploring is two steps: idea cards first, then the full program only for the card the artist picks.
   function beginDebug() {
     const baseSketch = custom ?? { code: createP5Source(committed, title), handles: [] };
-    return runAssistant('revise', (signal) => reviseCode(request, exportSketchCode(baseSketch), { ...baseSketch, title }, signal), (result) => {
+    const asked = request;
+    return runAssistant('ideas', (signal) => exploreIdeas(asked, exportSketchCode(baseSketch), { ...baseSketch, title }, signal), (result) => {
       setCustom(baseSketch);
-      setCodePlan(result);
+      setCodePlan({ request: asked, analysis: result.analysis, ideas: result.ideas, proposals: [] });
+      setProposalIndex(0);
+      setCodeDraft(null);
+      setComparing(false);
       setDebugging(true);
-      revealProposal(result.proposals[0], 0);
-      setAnnouncement('Showing the first AI suggestion and its logic overlay.');
+      setAnnouncement(result.ideas.length + ' ideas ready. Pick one to build its tools.');
     });
+  }
+
+  async function buildProposal(index) {
+    const plan = codePlan;
+    setBuildingIndex(index);
+    try {
+      await runAssistant('revise', (signal) => buildIdea(plan.request, exportSketchCode(custom), { ...custom, title }, plan, index, signal), ({ proposals: [built] }) => {
+        setCodePlan((current) => {
+          if (current !== plan) return current;
+          const proposals = [...current.proposals];
+          proposals[index] = built;
+          return { ...current, proposals };
+        });
+        setDebugging(true);
+        revealProposal(built, index);
+        setAnnouncement(built.title + ' is ready. Its tools are on the sketch.');
+      });
+    } finally {
+      setBuildingIndex(null);
+    }
   }
 
   function repairCode(diagnostics) {
@@ -149,9 +178,13 @@ function App() {
     return runAssistant('fix', (signal) => fixSketch(failed, diagnostics, signal), ({ proposals: [repair] }) => {
       if (repair.code.trim() === failed.code.trim()) throw new Error('AI returned the same code. Try Fix with AI again.');
       const proposals = [...(codePlan?.proposals ?? [])];
-      const index = proposals.length && codeDraft && !comparing ? proposalIndex : proposals.length;
+      const ideas = codePlan?.ideas;
+      const index = codeDraft && !comparing && proposals[proposalIndex] ? proposalIndex : Math.max(proposals.length, ideas?.length ?? 0);
       proposals[index] = proposals[index] ? { ...repair, title: proposals[index].title } : repair;
-      setCodePlan({ ...codePlan, proposals });
+      setCodePlan({
+        ...codePlan, proposals,
+        ...(ideas && !ideas[index] && { ideas: [...ideas, { title: repair.title, summary: repair.explanation, thumbnail: '' }] }),
+      });
       revealProposal(proposals[index], index);
       setAnnouncement('AI repair ready to preview.');
     });
@@ -167,7 +200,12 @@ function App() {
       }
       return;
     }
-    revealProposal(codePlan.proposals[index], index);
+    const proposal = codePlan.proposals[index];
+    if (!proposal) {
+      if (codePlan.ideas?.[index]) buildProposal(index);
+      return;
+    }
+    revealProposal(proposal, index);
     setAnnouncement('Showing the AI suggestion.');
   }
 
@@ -184,14 +222,28 @@ function App() {
     });
   }
 
+  // Apply bakes what the artist did with the tools into a plain sketch: the frame reports its
+  // tool state, and the AI rewrites the exploration program with those values as code.
   function applyCode() {
     if (!codeDraft || pending) return;
-    setCodeHistory((previous) => [...previous, custom]);
-    setCustom(codeDraft);
-    setCodePlan(null);
-    setCodeDraft(null);
-    setComparing(false);
-    setAnnouncement('Sketch change applied.');
+    const draft = codeDraft;
+    const base = custom;
+    const proposal = codePlan?.proposals[proposalIndex];
+    let missed;
+    return runAssistant('bake', async (signal) => {
+      // While comparing, the frame runs the original sketch, so its state is not the draft's.
+      const captured = comparing || !captureRef.current ? { state: null } : await captureRef.current();
+      missed = !!captured.error;
+      return bakeSketch(exportSketchCode(draft), captured.state ?? null,
+        { title: proposal?.title, explanation: proposal?.explanation }, { ...draft, title }, signal);
+    }, ({ proposals: [baked] }) => {
+      setCodeHistory((previous) => [...previous, base]);
+      setCustom(editableSource(baked));
+      setCodePlan(null);
+      setCodeDraft(null);
+      setComparing(false);
+      setAnnouncement(missed ? 'Change applied, but the tool state could not be read, so current values were used.' : 'Change applied to the sketch.');
+    });
   }
 
   function discardCode() {
@@ -245,14 +297,31 @@ function App() {
 
   function restoreGeneration(record, candidate) {
     if (pending) return;
+    if (record.action === 'bake') {
+      restoreBaked(record);
+      return;
+    }
     const exploration = record.action !== 'generate';
     const restored = exploration ? record.sketch : record.result;
-    const index = candidate ?? 0;
-    const proposal = exploration ? record.result.proposals[index] : null;
+    let plan = null;
+    let index = 0;
+    if (record.action === 'ideas') plan = { request: record.prompt, ...record.result, proposals: [] };
+    else if (record.plan) {
+      // A built idea: put its program back under its card among the other (unbuilt) ideas.
+      index = record.idea.index;
+      const proposals = [];
+      proposals[index] = record.result.proposals[0];
+      plan = { request: record.prompt, ...record.plan, proposals };
+    } else if (exploration) {
+      // Older records (and repairs) carry every proposal's program.
+      plan = record.result;
+      index = candidate ?? 0;
+    }
+    const proposal = plan?.proposals[index];
     setTitle(restored.title);
     setInputSession((session) => session + 1);
     setCustom(editableSource(restored));
-    setCodePlan(exploration ? record.result : null);
+    setCodePlan(plan);
     setProposalIndex(proposal ? index : 0);
     setCodeDraft(proposal ? editableSource(proposal) : null);
     setCodeHistory([]);
@@ -264,13 +333,33 @@ function App() {
     setTime(0);
     revealArtwork();
     setError(null);
-    if (record.action === 'revise') setRequest(record.prompt);
+    if (record.action === 'revise' || record.action === 'ideas') setRequest(record.prompt);
     else if (!exploration) {
       setPrompt(record.prompt);
       setRequest('');
     }
     setHistoryOpen(false);
-    setAnnouncement(exploration ? 'AI exploration and its overlay restored.' : 'AI sketch restored.');
+    setAnnouncement(record.action === 'ideas' ? 'Idea cards restored.' : exploration ? 'AI exploration and its overlay restored.' : 'AI sketch restored.');
+  }
+
+  function restoreBaked(record) {
+    setTitle(record.sketch.title);
+    setInputSession((session) => session + 1);
+    setCustom(editableSource(record.result.proposals[0]));
+    setCodePlan(null);
+    setProposalIndex(0);
+    setCodeDraft(null);
+    setCodeHistory([editableSource(record.sketch)]);
+    setHistory([]);
+    resetExploration();
+    setDebugging(false);
+    setOverlayOn(true);
+    setPlaying(true);
+    setTime(0);
+    revealArtwork();
+    setError(null);
+    setHistoryOpen(false);
+    setAnnouncement('Applied sketch restored.');
   }
 
   return <div className="app-shell">
@@ -285,11 +374,12 @@ function App() {
     </header>
     <div className="workspace">
       <PromptPanel prompt={prompt} setPrompt={setPrompt} request={request} setRequest={setRequest} onGenerate={generate} onDebug={beginDebug} debugging={debugging} generated={!!custom} pending={pending} error={error} onCancel={cancelAssistant} />
-      <Stage key={inputSession} title={title} custom={displayedCode}
+      <Stage key={inputSession} title={title} custom={displayedCode} captureRef={captureRef}
         repair={{ onFix: repairCode, onCancel: cancelAssistant, pending: pending === 'fix', disabled: !!pending, error: error?.action === 'fix' ? error.message : null }}
         onMove={moveCodeHandle} view={view} setView={setView} rule={displayedRule} committed={committed} toolRule={toolRule} time={time} playing={playing} onStartAnimation={() => setPlaying(true)} onPlayback={() => { setPlaying(!playing); if (!playing) setComparing(false); }} debugging={debugging} candidate={custom ? !!codeDraft : toolId !== committed.mode} hasChange={hasChange} comparing={comparing} onCompare={() => { setPlaying(false); setComparing(!comparing); }} overlayOn={overlayOn} onOverlay={() => { setOverlayOn(!overlayOn); setComparing(false); }} canUndo={!pending && (custom ? codeHistory.length : history.length) > 0} onUndo={custom ? undoCode : undo} onChange={updateDraft} />
-      {custom ? <CodeInspector plan={codePlan} proposalIndex={proposalIndex} onSelect={selectProposal} active={!!codeDraft} comparing={comparing} pending={pending}
-        onPreview={previewCode} onCommit={applyCode} onDiscard={discardCode} handles={displayedCode?.handles.length ?? 0} />
+      {custom ? <CodeInspector plan={codePlan} proposalIndex={proposalIndex} buildingIndex={buildingIndex} onSelect={selectProposal} active={!!codeDraft} comparing={comparing} pending={pending}
+        onPreview={previewCode} onCommit={applyCode} onDiscard={discardCode} handles={displayedCode?.handles.length ?? 0}
+        buildError={error?.action === 'revise' ? error.message : null} applyError={error?.action === 'bake' ? error.message : null} onCancel={cancelAssistant} />
         : <Inspector debugging={debugging} tool={tool} committed={committed} hasChange={!!draft} comparing={comparing} onSelect={selectTool} onCommit={commit} onDiscard={discard} pending={pending} />}
     </div>
     <HistoryDialog open={historyOpen} onClose={() => setHistoryOpen(false)} onRestore={restoreGeneration} pending={pending} />

@@ -7,11 +7,11 @@ const pageSize = 30;
 
 const filePath = (id) => new URL(id + '.json', directory);
 
-export async function saveGeneration({ action, prompt, sketch, result, model, reference }) {
+export async function saveGeneration({ action, prompt, sketch, result, model, reference, idea, plan }) {
   const createdAt = new Date().toISOString();
   const id = createdAt.replace(/\D/g, '') + '-' + randomUUID();
   const temporary = new URL(id + '.tmp', directory);
-  const record = { id, createdAt, action, prompt, model, ...(reference && { reference }), ...(sketch && { sketch }), result };
+  const record = { id, createdAt, action, prompt, model, ...(reference && { reference }), ...(idea && { idea }), ...(plan && { plan }), ...(sketch && { sketch }), result };
 
   await mkdir(directory, { recursive: true, mode: 0o700 });
   try {
@@ -51,7 +51,7 @@ export async function listGenerations(before) {
   const entries = records.filter(Boolean).map(({ id, createdAt, action, prompt, result, sketch }) => ({
     id, createdAt, action, prompt,
     title: action === 'generate' ? result.title : sketch.title,
-    candidates: action !== 'generate' ? result.proposals.map((proposal) => proposal.title) : [],
+    candidates: result.proposals?.length > 1 ? result.proposals.map((proposal) => proposal.title) : [],
   }));
   return { entries, before: ids.length > page.length ? page.at(-1) : null };
 }
