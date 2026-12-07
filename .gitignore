@@ -4,5 +4,5 @@ dist/
 .env.*
 !.env.example
 
-/ai-logs/*
-!/ai-logs/.gitkeep
+# /ai-logs/*
+# !/ai-logs/.gitkeep
