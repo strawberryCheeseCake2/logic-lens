@@ -208,7 +208,6 @@ Bring in as much manual quality as possible. Overlay-style direct manipulation i
 
 Interactions should correspond naturally to the semantic character of the logic.
 
-For example, a spatial range of influence is adjusted by manipulating the boundary of that range directly, direction-related logic by manipulating a visual object that represents the direction, and temporal change by letting the user sketch the pattern of motion or change over time.
 
 ### Manipulation Target
 
