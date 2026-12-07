@@ -23,7 +23,10 @@ async function requestSketch(action, body, signal) {
   const result = await response.json().catch(() => null);
   signal?.throwIfAborted();
   if (!response.ok || !result) {
-    throw new Error(result?.error ?? 'The local sketch API is unavailable.');
+    const fallback = response.status === 413
+      ? 'The reference image is too large. Try a smaller image.'
+      : `The sketch API returned an unexpected response (${response.status}).`;
+    throw new Error(typeof result?.error === 'string' ? result.error : fallback);
   }
   return result;
 }

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "fluid": true,
+  "functions": {
+    "api/sketch/*.js": {
+      "includeFiles": "src/prompts/*.md",
+      "maxDuration": 300
+    }
+  }
+}

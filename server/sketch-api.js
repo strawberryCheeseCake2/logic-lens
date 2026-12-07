@@ -28,9 +28,17 @@ class RequestError extends Error {
   }
 }
 
-async function readJson(req) {
+async function readJson(req, hosted) {
   const length = Number(req.headers['content-length']);
   if (length > maxBytes) throw new RequestError(413, 'The reference image is too large.');
+  // Vercel's Node.js request helper can consume the stream before the handler runs.
+  if (hosted && 'body' in req) {
+    try {
+      return req.body;
+    } catch {
+      throw new RequestError(400, 'The sketch request is invalid.');
+    }
+  }
   const body = [];
   let bytes = 0;
   for await (const chunk of req) {
@@ -231,18 +239,28 @@ async function askOpenAI(action, content, { key, model, idleTimeoutMs }, disconn
   }
 }
 
-export function sketchApi(settings) {
-  async function middleware(req, res, next) {
+export function createSketchHandler(settings, { hosted = false } = {}) {
+  return async function handleSketch(req, res, next) {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    const { pathname } = url;
+    let { pathname } = url;
+    // The Vercel router may pass the function's rewritten URL and route parameter.
+    if (hosted && /^\/api\/sketch\/(?:\[action\]|%5Baction%5D)(?:\.js)?$/i.test(pathname)) {
+      pathname = '/api/sketch/' + url.searchParams.get('action');
+    }
     const action = routes.get(pathname);
     const history = pathname === historyPath || pathname.startsWith(historyPath + '/');
-    if (!action && !history) return next();
+    if (!action && !history && next) return next();
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
 
     try {
-      if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
+      if (!action && !history) throw new RequestError(404, 'Unknown sketch API route.');
+      if (hosted) {
+        const protocol = process.env.VERCEL_ENV === 'development' ? 'http://' : 'https://';
+        if (req.headers.origin && req.headers.origin !== protocol + req.headers.host) {
+          throw new RequestError(403, 'Send sketch requests from this app.');
+        }
+      } else if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
           || (req.headers.origin && req.headers.origin !== 'http://' + req.headers.host)) {
         throw new RequestError(403, 'The sketch API is available from this local app.');
       }
@@ -252,6 +270,7 @@ export function sketchApi(settings) {
         throw new RequestError(405, 'Use ' + method + ' for this request.');
       }
       if (history) {
+        if (hosted) throw new RequestError(503, 'AI history is available in the local app.');
         const result = pathname === historyPath
           ? await listGenerations(url.searchParams.get('before'))
           : await readGeneration(pathname.slice(historyPath.length + 1));
@@ -262,9 +281,14 @@ export function sketchApi(settings) {
       if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
         throw new RequestError(415, 'Send sketch requests as JSON.');
       }
-      const body = await readJson(req);
+      const body = await readJson(req, hosted);
       const content = prepareInput(action, body);
-      if (!settings.key || !settings.model) throw new RequestError(503, 'Set OPENAI_API_KEY and OPENAI_MODEL in .env, then restart Logic Lens.');
+      if (!settings.key || !settings.model) {
+        const message = hosted
+          ? 'Set OPENAI_API_KEY and OPENAI_MODEL in the Vercel project, then redeploy Logic Lens.'
+          : 'Set OPENAI_API_KEY and OPENAI_MODEL in .env, then restart Logic Lens.';
+        throw new RequestError(503, message);
+      }
       const disconnected = new AbortController();
       const onClose = () => disconnected.abort();
       if (res.destroyed) return;
@@ -274,6 +298,10 @@ export function sketchApi(settings) {
         result = await askOpenAI(action, content, settings, disconnected.signal, body);
       } finally {
         res.removeListener('close', onClose);
+      }
+      if (hosted) {
+        res.end(JSON.stringify(result));
+        return;
       }
       let id;
       try {
@@ -298,8 +326,11 @@ export function sketchApi(settings) {
         error: error instanceof RequestError ? error.message : history ? 'Could not read AI history.' : 'The AI request failed. Try again.',
       }));
     }
-  }
+  };
+}
 
+export function sketchApi(settings) {
+  const middleware = createSketchHandler(settings);
   const configure = (server) => { server.middlewares.use(middleware); };
   return { name: 'logic-lens-sketch-api', configureServer: configure, configurePreviewServer: configure };
 }
