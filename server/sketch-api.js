@@ -247,6 +247,9 @@ export function createSketchHandler(settings, { hosted = false } = {}) {
     if (hosted && /^\/api\/sketch\/(?:\[action\]|%5Baction%5D)(?:\.js)?$/i.test(pathname)) {
       pathname = '/api/sketch/' + url.searchParams.get('action');
     }
+    if (hosted && /^\/api\/sketch\/history\/(?:\[id\]|%5Bid%5D)(?:\.js)?$/i.test(pathname)) {
+      pathname = historyPath + '/' + url.searchParams.get('id');
+    }
     const action = routes.get(pathname);
     const history = pathname === historyPath || pathname.startsWith(historyPath + '/');
     if (!action && !history && next) return next();
@@ -270,10 +273,12 @@ export function createSketchHandler(settings, { hosted = false } = {}) {
         throw new RequestError(405, 'Use ' + method + ' for this request.');
       }
       if (history) {
-        if (hosted) throw new RequestError(503, 'AI history is available in the local app.');
-        const result = pathname === historyPath
-          ? await listGenerations(url.searchParams.get('before'))
-          : await readGeneration(pathname.slice(historyPath.length + 1));
+        if (pathname === historyPath) {
+          const page = await listGenerations(url.searchParams.get('before'));
+          res.end(JSON.stringify(hosted ? { ...page, readOnly: true } : page));
+          return;
+        }
+        const result = await readGeneration(pathname.slice(historyPath.length + 1));
         if (!result) throw new RequestError(404, 'This generation is no longer in the log.');
         res.end(JSON.stringify(result));
         return;

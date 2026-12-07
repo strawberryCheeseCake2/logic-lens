@@ -3,8 +3,8 @@
   "framework": "vite",
   "fluid": true,
   "functions": {
-    "api/sketch/*.js": {
-      "includeFiles": "src/prompts/*.md",
+    "api/sketch/**/*.js": {
+      "includeFiles": "{src/prompts/*.md,ai-logs/*.json}",
       "maxDuration": 300
     }
   }

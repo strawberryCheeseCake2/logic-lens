@@ -19,6 +19,7 @@ export function HistoryDialog({ open, onClose, onRestore, pending }) {
   const active = useRef(null);
   const [entries, setEntries] = useState([]);
   const [before, setBefore] = useState(null);
+  const [readOnly, setReadOnly] = useState(false);
   const [error, setError] = useState('');
   const [working, setWorking] = useState(false);
 
@@ -46,6 +47,7 @@ export function HistoryDialog({ open, onClose, onRestore, pending }) {
       if (signal.aborted) return;
       setEntries((previous) => cursor ? [...previous, ...page.entries] : page.entries);
       setBefore(page.before);
+      setReadOnly(page.readOnly === true);
     });
   }
 
@@ -70,13 +72,13 @@ export function HistoryDialog({ open, onClose, onRestore, pending }) {
 
   return <dialog ref={dialog} className="history-dialog" aria-labelledby="history-title" onClose={onClose}>
     <div className="history-head">
-      <div><h2 id="history-title">AI History</h2><p>Reopen a sketch or any suggested change.</p></div>
+      <div><h2 id="history-title">AI History</h2><p>{readOnly ? 'Reopen a sketch or change included in this deployment.' : 'Reopen a sketch or any suggested change.'}</p></div>
       <button type="button" className="icon-button" onClick={onClose} aria-label="Close AI history" autoFocus><Icon name="close" size={18} /></button>
     </div>
     <div className="history-body">
       {error && <p className="small-note" role="alert">{error}</p>}
       {working && <p role="status" className="history-note">Loading history…</p>}
-      {!working && !error && !entries.length && <p className="history-note">AI generations will appear here after your first request.</p>}
+      {!working && !error && !entries.length && <p className="history-note">{readOnly ? 'This deployment has no saved AI generations.' : 'AI generations will appear here after your first request.'}</p>}
       {pending && <p className="history-note">The current AI request is still running.</p>}
       {entries.map((entry) => <article className="history-entry" key={entry.id}>
         <div className="history-meta"><span>{entry.action === 'generate' ? 'Sketch' : entry.action === 'fix' ? 'Repair' : entry.action === 'lens' ? 'Lens' : entry.action === 'bake' ? 'Applied' : entry.action === 'ideas' ? 'Ideas' : 'Exploration'}</span><time dateTime={entry.createdAt}>{timeLabel(entry.createdAt)}</time></div>
